@@ -1,0 +1,6 @@
+{
+  "name": "SinStudio — Free Sinhala & English Creator Studio",
+  "description": "Free dark-mode Sinhala and English (Singlish) AI auto-captioning, karaoke subtitle editor, Unicode/FM font converter, scriptwriter, teleprompter, voiceover studio, and content planner saved locally in your browser.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

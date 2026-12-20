@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Sinhala", sans-serif;
+  --font-sans: "DM Sans", "Noto Sans Sinhala", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  --color-canvas: #0B0D11;
+  --color-surface: #12151C;
+  --color-surface-raised: #1A1F2A;
+  --color-surface-hover: #212736;
+  --color-line: #262D3B;
+  --color-line-strong: #353E52;
+  --color-ink: #F3F5F8;
+  --color-ink-muted: #94A0B4;
+  --color-ink-subtle: #667287;
+  --color-accent: #F59E0B;
+  --color-accent-hover: #FBBF24;
+  --color-accent-dim: #D97706;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0B0D11;
+    color: #F3F5F8;
+    font-family: "DM Sans", "Noto Sans Sinhala", sans-serif;
+    letter-spacing: 0.005em;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: "Plus Jakarta Sans", "Noto Sans Sinhala", sans-serif;
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+  }
+
+  /* Subtle dark scrollbars tailored for NLE studio workspace */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0B0D11;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #262D3B;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #353E52;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
