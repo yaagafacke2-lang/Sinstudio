@@ -1,6 +1,7 @@
 import { AspectRatio, CaptionCue, CaptionStyle } from "../types";
 import { formatCaptionByScriptMode } from "./sinhalaConverter";
 import { computeMusicGain } from "./audioRemix";
+import { getEffectiveHeroIndices } from "./emphasisHelper";
 
 export function getCanvasDimensions(aspect: AspectRatio, resolution: "720p" | "1080p" = "1080p"): { w: number; h: number } {
   const isHD = resolution === "1080p";
@@ -277,7 +278,8 @@ export function drawCaptionOverlay(
   const anchorY = (Math.max(6, Math.min(94, posY)) / 100) * height;
 
   ctx.save();
-  ctx.font = `${style.fontWeight} ${fontSize}px ${style.fontFamily}`;
+  const fontStylePrefix = style.fontStyle === "italic" ? "italic " : "";
+  ctx.font = `${fontStylePrefix}${style.fontWeight} ${fontSize}px ${style.fontFamily}`;
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
 
@@ -303,6 +305,10 @@ export function drawCaptionOverlay(
   }
 
   ctx.globalAlpha = blockAlpha;
+  if (style.blurReveal && animation !== "none" && enterT < 0.99 && "filter" in ctx) {
+    const blurPx = (1 - easeOutCubic(enterT)) * Math.max(2, fontSize * 0.14);
+    ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
+  }
   ctx.translate(anchorX, anchorY + blockOffsetY);
   ctx.scale(blockScale, blockScale);
   ctx.translate(-anchorX, -anchorY);
@@ -324,6 +330,378 @@ export function drawCaptionOverlay(
     ...w,
     display: formatCaptionByScriptMode(w.word, style.scriptMode, style.uppercaseEnglish),
   }));
+
+  // 3-row Asymmetric Editorial Hero Keyword Layout (e.g. outlined lead / HUGE glowing hero / outlined trail)
+  const allowEditorial =
+    Boolean(style.editorialLayout) &&
+    !style.ringColor &&
+    !style.bgGradient &&
+    !style.bgBorderColor &&
+    style.bgOpacity < 0.35 &&
+    displayTokens.length >= 1;
+
+  if (allowEditorial) {
+    const heroIdxList = getEffectiveHeroIndices(cue, displayTokens.length);
+    const firstHero = heroIdxList[0] ?? 0;
+    const lastHero = heroIdxList[heroIdxList.length - 1] ?? firstHero;
+
+    const leadTokens = displayTokens.slice(0, firstHero);
+    const heroTokens = displayTokens.slice(firstHero, lastHero + 1);
+    const trailTokens = displayTokens.slice(lastHero + 1);
+
+    const hasNativeSpacing = "letterSpacing" in ctxWithSpacing;
+    const fallbackSpaceExtra = hasNativeSpacing ? 0 : Math.max(-fontSize * 0.1, letterSpacingPx * 1.5);
+
+    const sideFontSize = Math.max(16, Math.round(fontSize * 0.88));
+    let heroFontSize = Math.max(28, Math.round(fontSize * 1.92));
+
+    const measureRow = (tokens: typeof displayTokens, fSize: number, weight: number) => {
+      ctx.font = `${fontStylePrefix}${weight} ${fSize}px ${style.fontFamily}`;
+      const sp = Math.max(fSize * 0.18, ctx.measureText(" ").width + fallbackSpaceExtra);
+      const measured = tokens.map((tok) => ({ ...tok, w: ctx.measureText(tok.display).width }));
+      const totalW = measured.reduce((acc, t, idx) => acc + t.w + (idx > 0 ? sp : 0), 0);
+      return { measured, sp, totalW };
+    };
+
+    // Measure & auto-fit massive hero keyword so long Sinhala words never clip off frame
+    let heroRow = measureRow(heroTokens, heroFontSize, 800);
+    const maxHeroW = width * 0.9;
+    if (heroRow.totalW > maxHeroW && heroRow.totalW > 0) {
+      heroFontSize = Math.max(26, Math.floor(heroFontSize * (maxHeroW / heroRow.totalW)));
+      heroRow = measureRow(heroTokens, heroFontSize, 800);
+    }
+
+    const leadRow = measureRow(leadTokens, sideFontSize, 600);
+    const trailRow = measureRow(trailTokens, sideFontSize, 600);
+
+    const blockW = Math.min(width * 0.92, Math.max(heroRow.totalW, leadRow.totalW, trailRow.totalW, width * 0.42));
+    const blockLeft = anchorX - blockW / 2;
+    const blockRight = anchorX + blockW / 2;
+
+    const lineGap = Math.max(4, (style.lineHeight ? style.lineHeight - 1.1 : 0.25) * sideFontSize * 0.65);
+    const hasLead = leadTokens.length > 0;
+    const hasTrail = trailTokens.length > 0;
+    const hasHero = heroTokens.length > 0;
+    const totalH =
+      heroFontSize * 1.05 +
+      (hasLead ? sideFontSize * 1.12 + lineGap : 0) +
+      (hasTrail ? sideFontSize * 1.12 + lineGap : 0);
+
+    const heroY =
+      anchorY -
+      totalH / 2 +
+      (hasLead ? sideFontSize * 1.12 + lineGap : 0) +
+      heroFontSize * 0.52;
+    const leadY = heroY - heroFontSize * 0.56 - lineGap - sideFontSize * 0.42;
+    const trailY = heroY + heroFontSize * 0.56 + lineGap + sideFontSize * 0.42;
+
+    // Row-level stagger ONLY when slide-up entrance is explicitly selected
+    const leadEnter = animation === "slide-up" ? Math.min(1, cueElapsed / Math.max(0.08, enterDur * 0.72)) : 1;
+    const heroEnter = animation === "slide-up" ? Math.min(1, Math.max(0, cueElapsed - 0.04) / Math.max(0.1, enterDur * 0.95)) : 1;
+    const trailEnter = animation === "slide-up" ? Math.min(1, Math.max(0, cueElapsed - 0.08) / Math.max(0.1, enterDur)) : 1;
+
+    const heroGlowColor = style.glowColor || style.highlightColor || "#F59E0B";
+    const glitchTick = Math.floor(currentTime * (12 * speed));
+    const isGlitchBurst = effect === "glitch" && (glitchTick % 7 === 0 || glitchTick % 11 === 0);
+
+    const renderEditorialRow = (
+      row: ReturnType<typeof measureRow>,
+      rowY: number,
+      rowStartX: number,
+      rowFontSize: number,
+      rowWeight: number,
+      isHero: boolean,
+      rowEnterT: number,
+      startWordIdx: number
+    ) => {
+      if (row.measured.length === 0) return;
+
+      ctx.save();
+      if (animation === "slide-up") {
+        ctx.translate(0, (1 - easeOutCubic(rowEnterT)) * rowFontSize * 0.28);
+      }
+
+      const rowBaseAlpha = animation === "slide-up" ? blockAlpha * easeOutCubic(rowEnterT) : blockAlpha;
+      let cursorX = rowStartX;
+
+      row.measured.forEach((tok, idx) => {
+        const wordIdx = startWordIdx + idx;
+        const wordSpan = Math.max(0.08, tok.end - tok.start);
+        const wordElapsed = currentTime - tok.start;
+        const wordProgress = Math.max(0, Math.min(1, wordElapsed / wordSpan));
+        const isActive = currentTime >= tok.start - 0.03 && currentTime <= tok.end + 0.06;
+        const isPast = currentTime > tok.end + 0.06;
+        const isFuture = currentTime < tok.start - 0.03;
+
+        // Typewriter mode: hide future words and reveal active word grapheme-by-grapheme
+        let renderText = tok.display;
+        if (animation === "typewriter") {
+          if (isFuture) {
+            cursorX += tok.w + row.sp;
+            return;
+          }
+          if (isActive) {
+            const glyphs = splitGraphemes(tok.display);
+            const count = Math.max(1, Math.ceil(wordProgress * glyphs.length));
+            renderText = glyphs.slice(0, count).join("");
+          }
+        }
+
+        const centerX = cursorX + tok.w / 2;
+        let wordY = rowY;
+        let wordScale = 1;
+        let wordAlpha = rowBaseAlpha;
+
+        // Word-level entrance animations
+        if (animation === "pop" && isActive) {
+          const popT = Math.min(1, Math.max(0, wordElapsed / (0.18 / speed)));
+          wordScale = isHero ? 0.84 + 0.24 * easeOutBack(popT) : 0.8 + 0.34 * easeOutBack(popT);
+        } else if (animation === "bounce" && isActive) {
+          const bT = Math.min(1, Math.max(0, wordElapsed / (0.28 / speed)));
+          wordY = rowY - Math.sin(bT * Math.PI) * rowFontSize * (isHero ? 0.16 : 0.24);
+          wordScale = 1 + Math.sin(bT * Math.PI) * (isHero ? 0.09 : 0.12);
+        } else if (animation === "wave") {
+          wordY = rowY + Math.sin(currentTime * 5.2 * speed + wordIdx * 0.85) * rowFontSize * (isHero ? 0.08 : 0.14);
+        }
+
+        // Karaoke word scaling & dimming
+        if (isActive && style.karaokeMode === "word-pop" && animation !== "pop" && animation !== "bounce") {
+          wordScale = isHero ? 1.09 : 1.13;
+        }
+        if (style.karaokeMode === "dim-inactive" && !isActive) {
+          wordAlpha *= isPast ? 0.54 : 0.36;
+        }
+
+        const isBoxActive = isActive && style.karaokeMode === "box";
+        const isLitWord =
+          isActive &&
+          style.karaokeMode !== "classic" &&
+          style.karaokeMode !== "sweep-fill" &&
+          style.karaokeMode !== "box";
+        const glitchShift = isGlitchBurst ? Math.sin(glitchTick * 3.7) * rowFontSize * 0.08 * (0.5 + intensity) : 0;
+
+        ctx.save();
+        ctx.font = `${fontStylePrefix}${rowWeight} ${rowFontSize}px ${style.fontFamily}`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
+        ctx.miterLimit = 2;
+        ctx.globalAlpha = wordAlpha;
+
+        if (wordScale !== 1) {
+          ctx.translate(centerX, wordY);
+          ctx.scale(wordScale, wordScale);
+          ctx.translate(-centerX, -wordY);
+        }
+
+        // Karaoke word highlight box
+        if (isBoxActive) {
+          ctx.fillStyle = style.highlightColor;
+          const bxPad = rowFontSize * (isHero ? 0.12 : 0.16);
+          const byPad = rowFontSize * (isHero ? 0.06 : 0.1);
+          ctx.beginPath();
+          ctx.roundRect(
+            cursorX - bxPad,
+            wordY - rowFontSize * 0.54 - byPad,
+            tok.w + bxPad * 2,
+            rowFontSize * 1.08 + byPad * 2,
+            rowFontSize * 0.18
+          );
+          ctx.fill();
+        }
+
+        if (isHero) {
+          if (isBoxActive) {
+            ctx.fillStyle = "#0B0D11";
+            ctx.fillText(renderText, cursorX + glitchShift, wordY);
+          } else {
+            // Soft luminous halo behind hero keyword
+            const glowBoost = isLitWord ? 1.25 : style.karaokeMode === "sweep-fill" && isFuture ? 0.45 : 1;
+            ctx.save();
+            ctx.shadowColor = isLitWord ? style.highlightColor || heroGlowColor : heroGlowColor;
+            ctx.shadowBlur = rowFontSize * (0.26 + intensity * 0.32) * glowBoost;
+            ctx.fillStyle = isLitWord ? style.highlightColor || heroGlowColor : heroGlowColor;
+            ctx.globalAlpha = wordAlpha * (0.44 + intensity * 0.32) * (style.karaokeMode === "sweep-fill" && isFuture ? 0.55 : 1);
+            ctx.fillText(renderText, cursorX + glitchShift, wordY);
+            ctx.restore();
+
+            // Chromatic glitch split on hero when glitch effect is enabled
+            if (effect === "glitch" && (isActive || isGlitchBurst)) {
+              const offset = Math.max(2, rowFontSize * (0.035 + intensity * 0.04));
+              ctx.save();
+              ctx.globalAlpha = wordAlpha * 0.82;
+              ctx.fillStyle = "#06B6D4";
+              ctx.fillText(renderText, cursorX - offset + glitchShift, wordY);
+              ctx.fillStyle = "#F43F5E";
+              ctx.fillText(renderText, cursorX + offset - glitchShift, wordY);
+              ctx.restore();
+            }
+
+            // Hard 3D shadow pass when hard-shadow effect is active
+            if (effect === "hard-shadow") {
+              const d = Math.max(2, rowFontSize * (0.045 + intensity * 0.035));
+              ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+              ctx.fillText(renderText, cursorX + d, wordY + d);
+            }
+
+            // Clean dark edge stroke for pop against bright skin/shirt tones
+            ctx.strokeStyle = style.strokeColor || "rgba(20, 10, 2, 0.72)";
+            ctx.lineWidth = Math.max(2, rowFontSize * 0.045);
+            ctx.strokeText(renderText, cursorX + glitchShift, wordY);
+
+            // Rich filled gradient for the hero word
+            let heroFill: string | CanvasGradient;
+            if (effect === "metallic-gold" || effect === "chrome" || effect === "gradient-sunset" || effect === "light-sweep") {
+              heroFill = buildEffectFill(
+                ctx,
+                effect,
+                cursorX,
+                wordY,
+                tok.w,
+                rowFontSize,
+                style.highlightColor,
+                currentTime,
+                intensity
+              );
+            } else {
+              const g = ctx.createLinearGradient(cursorX, wordY - rowFontSize * 0.55, cursorX, wordY + rowFontSize * 0.55);
+              g.addColorStop(0, "#FFFFFF");
+              g.addColorStop(0.28, style.highlightColor || "#FACC15");
+              g.addColorStop(1, style.glowColor && style.glowColor !== "#FFFFFF" ? style.glowColor : style.highlightColor || "#F59E0B");
+              heroFill = g;
+            }
+
+            if (style.karaokeMode === "sweep-fill") {
+              // Muted un-swept base
+              ctx.fillStyle = "rgba(255, 255, 255, 0.34)";
+              ctx.fillText(renderText, cursorX + glitchShift, wordY);
+              if (isActive || isPast) {
+                const fillRatio = isPast ? 1 : wordProgress;
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(cursorX - 2, wordY - rowFontSize * 0.85, (tok.w + 4) * fillRatio, rowFontSize * 1.7);
+                ctx.clip();
+                ctx.fillStyle = heroFill;
+                ctx.fillText(renderText, cursorX + glitchShift, wordY);
+                ctx.restore();
+              }
+            } else {
+              ctx.fillStyle = heroFill;
+              ctx.fillText(renderText, cursorX + glitchShift, wordY);
+              if (isLitWord && style.karaokeMode === "word-highlight") {
+                ctx.save();
+                ctx.globalAlpha = wordAlpha * 0.35;
+                ctx.fillStyle = "#FFFFFF";
+                ctx.fillText(renderText, cursorX + glitchShift, wordY);
+                ctx.restore();
+              }
+            }
+          }
+        } else {
+          // Outlined crisp white lead/trail word
+          if (isBoxActive) {
+            ctx.fillStyle = "#0B0D11";
+            ctx.fillText(renderText, cursorX + glitchShift, wordY);
+          } else {
+            // Subtle dark grounding shadow behind hollow outline
+            ctx.save();
+            ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+            ctx.shadowBlur = Math.max(4, rowFontSize * 0.24);
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = Math.max(1, rowFontSize * 0.05);
+
+            // Hollow crisp white stroke (highlights when spoken in karaoke modes)
+            ctx.strokeStyle = isLitWord ? style.highlightColor : "rgba(255, 255, 255, 0.96)";
+            ctx.lineWidth = Math.max(1.6, rowFontSize * 0.068);
+            ctx.strokeText(renderText, cursorX + glitchShift, wordY);
+            ctx.restore();
+
+            // Whisper-light translucent fill for readability on busy footage
+            ctx.fillStyle = isLitWord ? "rgba(255, 255, 255, 0.3)" : "rgba(255, 255, 255, 0.08)";
+            ctx.fillText(renderText, cursorX + glitchShift, wordY);
+
+            // Karaoke sweep-fill across hollow lead/trail words
+            if (style.karaokeMode === "sweep-fill" && (isActive || isPast)) {
+              const fillRatio = isPast ? 1 : wordProgress;
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(cursorX - 2, wordY - rowFontSize * 0.85, (tok.w + 4) * fillRatio, rowFontSize * 1.7);
+              ctx.clip();
+              ctx.fillStyle = style.highlightColor;
+              ctx.fillText(renderText, cursorX + glitchShift, wordY);
+              ctx.restore();
+            }
+          }
+        }
+
+        // Optional glowing cursor caret bar for typewriter / sweep styles
+        if (isActive && style.cursorBar) {
+          const renderedW = animation === "typewriter" ? ctx.measureText(renderText).width : tok.w * Math.max(0.15, wordProgress);
+          const caretX = cursorX + renderedW + Math.max(2, rowFontSize * 0.06);
+          const blink = Math.floor(currentTime * 6) % 2 === 0 ? 1 : 0.45;
+          ctx.save();
+          ctx.globalAlpha = wordAlpha * blink;
+          ctx.fillStyle = heroGlowColor;
+          ctx.shadowColor = heroGlowColor;
+          ctx.shadowBlur = rowFontSize * 0.22;
+          ctx.beginPath();
+          ctx.roundRect(caretX, wordY - rowFontSize * 0.44, Math.max(3, rowFontSize * 0.075), rowFontSize * 0.88, 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Karaoke underline / focus-dim indicator bar
+        if (isActive && (style.karaokeMode === "underline" || style.karaokeMode === "dim-inactive")) {
+          ctx.fillStyle = style.highlightColor;
+          const barH = Math.max(3, rowFontSize * (isHero ? 0.065 : 0.09));
+          const barW = tok.w * (style.karaokeMode === "underline" ? Math.max(0.25, wordProgress) : 1);
+          ctx.beginPath();
+          ctx.roundRect(cursorX, wordY + rowFontSize * (isHero ? 0.5 : 0.54), barW, barH, barH / 2);
+          ctx.fill();
+        }
+
+        ctx.restore();
+        cursorX += tok.w + row.sp;
+      });
+
+      // Optional bottom marker accent bar right below hero row
+      if (isHero && style.accentBarColor) {
+        const barW = Math.max(
+          rowFontSize * 0.8,
+          row.totalW * (animation === "slide-up" ? 0.35 + 0.65 * easeOutCubic(rowEnterT) : 1)
+        );
+        const barH = Math.max(3, rowFontSize * 0.065);
+        ctx.fillStyle = style.accentBarColor;
+        ctx.beginPath();
+        ctx.roundRect(anchorX - barW / 2, rowY + rowFontSize * 0.58, barW, barH, barH / 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    };
+
+    if (hasLead) {
+      renderEditorialRow(leadRow, leadY, blockLeft, sideFontSize, 600, false, leadEnter, 0);
+    }
+    if (hasHero) {
+      renderEditorialRow(heroRow, heroY, anchorX - heroRow.totalW / 2, heroFontSize, 800, true, heroEnter, leadTokens.length);
+    }
+    if (hasTrail) {
+      renderEditorialRow(
+        trailRow,
+        trailY,
+        blockRight - trailRow.totalW,
+        sideFontSize,
+        600,
+        false,
+        trailEnter,
+        leadTokens.length + heroTokens.length
+      );
+    }
+
+    ctx.restore();
+    return;
+  }
 
   // Wrap tokens into lines respecting both maxWidth and maxWordsPerLine
   const hasNativeSpacing = "letterSpacing" in ctxWithSpacing;
@@ -352,26 +730,86 @@ export function drawCaptionOverlay(
   const blockHeight = lines.length * lineHeight;
   const startY = anchorY - blockHeight / 2 + lineHeight / 2;
 
-  // Draw optional full caption background plate
-  if (style.bgOpacity > 0.01) {
+  // Draw optional full caption background plate (solid, gradient, frosted pill/glass border)
+  if (style.bgOpacity > 0.01 || style.bgGradient || style.bgBorderColor) {
     let maxLineWidth = 0;
     for (const ln of lines) {
       const lw = ln.reduce((acc, t, idx) => acc + t.w + (idx > 0 ? spaceW : 0), 0);
       if (lw > maxLineWidth) maxLineWidth = lw;
     }
-    const padX = fontSize * 0.48;
-    const padY = fontSize * 0.28;
+    const radiusMult = style.bgRadius ?? 0.26;
+    const padX = fontSize * (radiusMult >= 1 ? 0.68 : 0.48);
+    const padY = fontSize * (radiusMult >= 1 ? 0.34 : 0.28);
+    const rectX = anchorX - maxLineWidth / 2 - padX;
+    const rectY = anchorY - blockHeight / 2 - padY;
+    const rectW = maxLineWidth + padX * 2;
+    const rectH = blockHeight + padY * 2;
+    const cornerR = Math.min(rectH / 2, fontSize * radiusMult);
+
     ctx.save();
-    ctx.globalAlpha = style.bgOpacity * blockAlpha;
-    ctx.fillStyle = style.bgColor || "#0B0D11";
+    ctx.globalAlpha = Math.max(style.bgOpacity, style.bgGradient ? 0.95 : 0.12) * blockAlpha;
+    if (style.bgGradient) {
+      const bgGrad = ctx.createLinearGradient(rectX, rectY, rectX + rectW, rectY + rectH);
+      bgGrad.addColorStop(0, style.bgGradient[0]);
+      bgGrad.addColorStop(1, style.bgGradient[1]);
+      ctx.fillStyle = bgGrad;
+    } else {
+      ctx.fillStyle = style.bgColor || "#0B0D11";
+    }
     ctx.beginPath();
-    ctx.roundRect(
-      anchorX - maxLineWidth / 2 - padX,
-      anchorY - blockHeight / 2 - padY,
-      maxLineWidth + padX * 2,
-      blockHeight + padY * 2,
-      fontSize * 0.26
+    ctx.roundRect(rectX, rectY, rectW, rectH, cornerR);
+    ctx.fill();
+
+    if (style.bgBorderColor) {
+      ctx.globalAlpha = blockAlpha * 0.92;
+      ctx.strokeStyle = style.bgBorderColor;
+      ctx.lineWidth = Math.max(1.5, ((style.bgBorderWidth ?? 2) * fontSize) / 48);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Optional glowing oval ring outline (e.g. Ring & Streak)
+  if (style.ringColor) {
+    let maxLineWidth = 0;
+    for (const ln of lines) {
+      const lw = ln.reduce((acc, t, idx) => acc + t.w + (idx > 0 ? spaceW : 0), 0);
+      if (lw > maxLineWidth) maxLineWidth = lw;
+    }
+    ctx.save();
+    ctx.globalAlpha = blockAlpha * 0.95;
+    ctx.strokeStyle = style.ringColor;
+    ctx.shadowColor = style.ringColor;
+    ctx.shadowBlur = fontSize * 0.25;
+    ctx.lineWidth = Math.max(2, fontSize * 0.065);
+    ctx.beginPath();
+    ctx.ellipse(
+      anchorX,
+      anchorY,
+      maxLineWidth * 0.68 + fontSize * 0.45,
+      blockHeight * 0.62 + fontSize * 0.22,
+      0,
+      0,
+      Math.PI * 2
     );
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Optional crisp bottom accent / marker bar (e.g. Golden Line, Marker and Highlight)
+  if (style.accentBarColor) {
+    let maxLineWidth = 0;
+    for (const ln of lines) {
+      const lw = ln.reduce((acc, t, idx) => acc + t.w + (idx > 0 ? spaceW : 0), 0);
+      if (lw > maxLineWidth) maxLineWidth = lw;
+    }
+    const barW = Math.max(fontSize, maxLineWidth * (0.4 + 0.6 * easeOutCubic(enterT)));
+    const barH = Math.max(3, fontSize * 0.085);
+    ctx.save();
+    ctx.globalAlpha = blockAlpha;
+    ctx.fillStyle = style.accentBarColor;
+    ctx.beginPath();
+    ctx.roundRect(anchorX - barW / 2, anchorY + blockHeight / 2 + fontSize * 0.08, barW, barH, barH / 2);
     ctx.fill();
     ctx.restore();
   }
@@ -546,6 +984,22 @@ export function drawCaptionOverlay(
         glint.addColorStop(1, "rgba(255,255,255,0)");
         ctx.fillStyle = glint;
         ctx.fillText(renderText, cursorX + glitchShift, wordY);
+      }
+
+      // Optional glowing cursor caret bar for typewriter / sweep styles
+      if (isActive && style.cursorBar) {
+        const renderedW = animation === "typewriter" ? ctx.measureText(renderText).width : tok.w * Math.max(0.15, wordProgress);
+        const caretX = cursorX + renderedW + Math.max(2, fontSize * 0.06);
+        const blink = Math.floor(currentTime * 6) % 2 === 0 ? 1 : 0.45;
+        ctx.save();
+        ctx.globalAlpha = wordAlpha * blink;
+        ctx.fillStyle = glowColor;
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = fontSize * 0.22;
+        ctx.beginPath();
+        ctx.roundRect(caretX, wordY - fontSize * 0.44, Math.max(3, fontSize * 0.075), fontSize * 0.88, 2);
+        ctx.fill();
+        ctx.restore();
       }
 
       // Underline indicator

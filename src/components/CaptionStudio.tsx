@@ -71,6 +71,9 @@ import {
   remixAudioToDuration,
 } from "../lib/audioRemix";
 import { MusicPanel } from "./MusicPanel";
+import { PresetGallery } from "./PresetGallery";
+import { FontPicker, loadAndRegisterCustomFonts } from "./FontPicker";
+import { getEffectiveHeroIndices } from "../lib/emphasisHelper";
 
 interface CaptionStudioProps {
   project: CaptionProject | null;
@@ -185,6 +188,11 @@ export function CaptionStudio({
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [copiedFm, setCopiedFm] = useState(false);
+
+  // Register any user-uploaded custom fonts stored locally
+  useEffect(() => {
+    loadAndRegisterCustomFonts().catch(() => {});
+  }, []);
 
   // Load media blob from IndexedDB whenever active project changes
   useEffect(() => {
@@ -1019,6 +1027,7 @@ export function CaptionStudio({
           highlightColor?: string;
           positionX?: number;
           positionY?: number;
+          emphasisWordIndex?: number;
           reason?: string;
         }
       >();
@@ -1041,10 +1050,16 @@ export function CaptionStudio({
           highlightColor: aiCue.highlightColor ?? nextGlobalStyle.highlightColor,
           glowColor: aiCue.highlightColor ?? nextGlobalStyle.glowColor,
         };
+        const wc = Math.max(1, cue.text.trim().split(/\s+/).filter(Boolean).length);
+        const aiHeroIdx =
+          typeof aiCue.emphasisWordIndex === "number" && Number.isFinite(aiCue.emphasisWordIndex)
+            ? [Math.max(0, Math.min(wc - 1, Math.floor(aiCue.emphasisWordIndex)))]
+            : cue.emphasisWordIndices;
         return {
           ...cue,
           positionX: typeof aiCue.positionX === "number" ? aiCue.positionX : nextGlobalStyle.positionX,
           positionY: typeof aiCue.positionY === "number" ? aiCue.positionY : nextGlobalStyle.positionY,
+          emphasisWordIndices: aiHeroIdx,
           styleOverride: override,
           aiReason: typeof aiCue.reason === "string" ? aiCue.reason : undefined,
         };
@@ -1618,7 +1633,7 @@ export function CaptionStudio({
       )}
 
       {/* Main 3-pane NLE workspace */}
-      <div className="flex-1 grid grid-cols-1 xl:grid-cols-[340px_1fr_300px] min-h-0 overflow-y-auto xl:overflow-hidden">
+      <div className="flex-1 grid grid-cols-1 xl:grid-cols-[340px_1fr_336px] min-h-0 overflow-y-auto xl:overflow-hidden">
         {/* LEFT PANE: Transcript & Cues */}
         <section className="flex flex-col border-b xl:border-b-0 xl:border-r border-[#262D3B] bg-[#0F1218] min-h-[340px] xl:min-h-0 overflow-hidden">
           <div className="flex items-center justify-between gap-2 border-b border-[#262D3B] px-4 py-3">
@@ -1774,6 +1789,57 @@ export function CaptionStudio({
                       onChange={(e) => updateCueText(cue.id, e.target.value)}
                       className="w-full resize-none rounded-md bg-transparent text-[13.5px] leading-relaxed text-[#F3F5F8] focus:bg-[#0B0D11] focus:outline-none focus:ring-1 focus:ring-[#F59E0B] px-1.5 py-1"
                     />
+
+                    {(isSelected || isCurrent) && (() => {
+                      const cueWords = cue.text.trim().split(/\s+/).filter(Boolean);
+                      const showHeroPicker =
+                        cueWords.length >= 2 &&
+                        Boolean(cue.styleOverride?.editorialLayout ?? project.style.editorialLayout);
+                      if (!showHeroPicker) return null;
+                      const activeHeroSet = new Set(getEffectiveHeroIndices(cue, cueWords.length));
+                      return (
+                        <div
+                          className="mt-1.5 px-1.5 flex flex-wrap items-center gap-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="text-[10px] font-medium text-[#667287] mr-0.5">
+                            Hero word:
+                          </span>
+                          {cueWords.map((w, wIdx) => {
+                            const isHero = activeHeroSet.has(wIdx);
+                            return (
+                              <button
+                                key={`${cue.id}-hw-${wIdx}`}
+                                type="button"
+                                onClick={() => {
+                                  const nextCues = project.captions.map((c) => {
+                                    if (c.id !== cue.id) return c;
+                                    const isSameSingle =
+                                      Array.isArray(c.emphasisWordIndices) &&
+                                      c.emphasisWordIndices.length === 1 &&
+                                      c.emphasisWordIndices[0] === wIdx;
+                                    if (isSameSingle) {
+                                      const { emphasisWordIndices: _e, ...rest } = c;
+                                      return rest;
+                                    }
+                                    return { ...c, emphasisWordIndices: [wIdx] };
+                                  });
+                                  pushCaptionChange(nextCues);
+                                }}
+                                title={isHero ? "Highlighted as special hero word (click for auto)" : "Make this the big highlighted hero word"}
+                                className={`rounded px-1.5 py-0.5 text-[10.5px] border transition-colors ${
+                                  isHero
+                                    ? "border-[#F59E0B] bg-[#F59E0B]/20 text-[#FDE047] font-semibold"
+                                    : "border-[#262D3B] bg-[#0B0D11] text-[#94A0B4] hover:text-[#F3F5F8] hover:border-[#353E52]"
+                                }`}
+                              >
+                                {w}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
 
                     {(isSelected || isCurrent) && (
                       <div
@@ -2229,66 +2295,64 @@ export function CaptionStudio({
             )}
 
             {inspectorTab === "presets" && (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={handleAutoStyleCaptions}
-                  disabled={autoStyling || project.captions.length === 0}
-                  className="w-full text-left rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/15 p-3 transition-colors disabled:opacity-45"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#F59E0B]">
-                      {autoStyling ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      <span>{autoStyling ? "Designing captions..." : "AI Auto-Style"}</span>
-                    </span>
-                    <span className="text-[10.5px] font-mono text-[#F59E0B]/80 whitespace-nowrap">
-                      {project.mediaType === "video" ? "Frame-Aware" : "Script-Aware"}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[12px] text-[#94A0B4] leading-snug">
-                    Automatically picks safe positions, fonts, effects, and animations per caption. Tweak any line after.
-                  </p>
-                </button>
-
-                {STYLE_PRESETS.map((preset) => {
-                  const active = project.style.presetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        updateStyle({ ...preset.style });
-                        notify(`Applied ${preset.name} preset.`, "info");
-                      }}
-                      className={`w-full text-left rounded-lg border p-3 transition-colors ${
-                        active
-                          ? "border-[#F59E0B] bg-[#F59E0B]/10"
-                          : "border-[#262D3B] bg-[#12151C] hover:border-[#353E52]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-semibold text-[#F3F5F8]">
-                          {preset.name}
-                        </span>
-                        <span className="text-[11px] font-mono text-[#94A0B4] whitespace-nowrap">
-                          {preset.badge}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[12px] text-[#94A0B4] leading-snug">
-                        {preset.description}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
+              <PresetGallery
+                activePresetId={project.style.presetId}
+                autoStyling={autoStyling}
+                canAutoStyle={project.captions.length > 0}
+                onAutoStyle={handleAutoStyleCaptions}
+                onSelectPreset={(preset) => {
+                  updateStyle({
+                    fontStyle: "normal",
+                    bgGradient: undefined,
+                    bgBorderColor: undefined,
+                    bgBorderWidth: undefined,
+                    bgRadius: undefined,
+                    ringColor: undefined,
+                    accentBarColor: undefined,
+                    editorialLayout: false,
+                    cursorBar: false,
+                    blurReveal: false,
+                    letterSpacing: 0,
+                    ...preset.style,
+                    positionX: project.style.positionX,
+                    positionY: project.style.positionY,
+                  });
+                  notify(`Applied ${preset.name} preset.`, "info");
+                }}
+              />
             )}
 
             {inspectorTab === "effects" && effectiveStyle && (
               <>
+                <div className="rounded-lg border border-[#262D3B] bg-[#12151C] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[12px] font-medium text-[#F3F5F8]">Hero Word Layout</div>
+                      <p className="text-[10.5px] text-[#667287] leading-snug mt-0.5">
+                        Enlarges the key word with outlined lead &amp; trail lines
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(effectiveStyle.editorialLayout)}
+                      disabled={positionScope === "selected" && !targetCue}
+                      onClick={() =>
+                        applyScopedStyle({ editorialLayout: !effectiveStyle.editorialLayout }, true)
+                      }
+                      className={`relative h-5 w-9 rounded-full transition-colors shrink-0 disabled:opacity-40 ${
+                        effectiveStyle.editorialLayout ? "bg-[#F59E0B]" : "bg-[#262D3B]"
+                      }`}
+                    >
+                      <span
+                        className={`block h-3.5 w-3.5 rounded-full bg-[#0B0D11] transition-transform ${
+                          effectiveStyle.editorialLayout ? "translate-x-[19px]" : "translate-x-[3px]"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-[12px] font-medium text-[#94A0B4] mb-2">
                     Text Surface Effect
@@ -2431,23 +2495,12 @@ export function CaptionStudio({
 
             {inspectorTab === "style" && effectiveStyle && (
               <>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#94A0B4] mb-1.5">
-                    Sinhala &amp; English Font
-                  </label>
-                  <select
-                    disabled={positionScope === "selected" && !targetCue}
-                    value={effectiveStyle.fontFamily}
-                    onChange={(e) => applyScopedStyle({ fontFamily: e.target.value })}
-                    className="w-full rounded-lg border border-[#262D3B] bg-[#12151C] px-3 py-2 text-[13px] text-[#F3F5F8] focus:border-[#F59E0B] focus:outline-none disabled:opacity-40"
-                  >
-                    {STUDIO_FONTS.map((f) => (
-                      <option key={f.id} value={f.family} className="bg-[#12151C]">
-                        {f.label} — {f.sample}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <FontPicker
+                  value={effectiveStyle.fontFamily}
+                  disabled={positionScope === "selected" && !targetCue}
+                  onChange={(family) => applyScopedStyle({ fontFamily: family })}
+                  notify={notify}
+                />
 
                 <div>
                   <label className="block text-[12px] font-medium text-[#94A0B4] mb-2">

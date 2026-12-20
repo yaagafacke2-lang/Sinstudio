@@ -162,6 +162,13 @@ app.get("/api/config-status", (_req: Request, res: Response) => {
 
 // 0. Browser-compatibility video converter (HEVC/H.265/HDR/MKV -> 8-bit H.264/AAC MP4)
 app.post("/api/convert-video", async (req: Request, res: Response) => {
+  if (process.env.VERCEL) {
+    res.status(501).json({
+      error: "Server-side video conversion requires ffmpeg and is unavailable on Vercel. Please upload a browser-compatible H.264 MP4 or WebM file.",
+    });
+    return;
+  }
+
   const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
   if (!contentType.startsWith("video/") && contentType !== "application/octet-stream") {
     res.status(415).json({ error: "Please upload a valid video file." });
@@ -519,6 +526,12 @@ const ALLOWED_FONT_IDS = new Set([
   "yaldevi",
   "abhaya-libre",
   "noto-serif-sinhala",
+  "maname",
+  "stick-no-bills",
+  "poppins",
+  "anton",
+  "archivo-black",
+  "playfair-display",
 ]);
 
 const ALLOWED_EFFECTS = new Set([
@@ -648,7 +661,9 @@ Design rules:
 1. Place captions (positionX: 20..80, positionY: 16..84) in clean empty space WITHOUT covering a speaker's face, eyes, or main subject. In 9:16 Reels, avoid very bottom (<84%) and very top (<16%).
 2. Vary effects/animations purposefully while keeping the video cohesive: e.g., bold "pop" or "metallic-gold"/"gradient-sunset" on opening hook & key punchlines, clean "hard-shadow" or "light-sweep" or "neon-glow" (on dark frames) on body lines, "typewriter" on storytelling buildup, "fade" on calm closing lines.
 3. Choose high-contrast highlightColor hex values matching scene lighting (e.g., "#F59E0B", "#38BDF8", "#10B981", "#FDE047", "#F43F5E", "#FFFFFF").
-4. Return an entry in cueStyles for EVERY caption id above, with a short plain-language reason (max 8 words).
+4. Return an entry in cueStyles for EVERY caption id above, including:
+   - emphasisWordIndex: the 0-based index of the single MOST important/impactful word in that caption's text (skip filler words like "ගැන", "එක", "මේ", "වෙන", "the", "of", "and").
+   - reason: a short plain-language reason (max 8 words).
 5. Return strict JSON matching the schema.`,
     });
 
@@ -691,9 +706,10 @@ Design rules:
                   highlightColor: { type: "string" },
                   positionX: { type: "number" },
                   positionY: { type: "number" },
+                  emphasisWordIndex: { type: "number" },
                   reason: { type: "string" },
                 },
-                required: ["id", "fontId", "textEffect", "animation", "karaokeMode", "highlightColor", "positionX", "positionY", "reason"],
+                required: ["id", "fontId", "textEffect", "animation", "karaokeMode", "highlightColor", "positionX", "positionY", "emphasisWordIndex", "reason"],
               },
             },
           },
@@ -723,21 +739,30 @@ Design rules:
       positionY: clampY(g.positionY),
     };
 
-    const validCueIds = new Set(safeCues.map((c) => c.id));
+    const cueById = new Map(safeCues.map((c) => [c.id, c]));
     const cleanCues = Array.isArray(parsed.cueStyles)
       ? parsed.cueStyles
-          .filter((cs) => cs && typeof cs.id === "string" && validCueIds.has(cs.id))
-          .map((cs) => ({
-            id: String(cs.id),
-            fontId: ALLOWED_FONT_IDS.has(String(cs.fontId)) ? String(cs.fontId) : cleanGlobal.fontId,
-            textEffect: ALLOWED_EFFECTS.has(String(cs.textEffect)) ? String(cs.textEffect) : cleanGlobal.textEffect,
-            animation: ALLOWED_ANIMATIONS.has(String(cs.animation)) ? String(cs.animation) : cleanGlobal.animation,
-            karaokeMode: ALLOWED_KARAOKE.has(String(cs.karaokeMode)) ? String(cs.karaokeMode) : cleanGlobal.karaokeMode,
-            highlightColor: isValidHexColor(cs.highlightColor) ? cs.highlightColor : cleanGlobal.highlightColor,
-            positionX: clampX(cs.positionX),
-            positionY: clampY(cs.positionY),
-            reason: typeof cs.reason === "string" ? cs.reason.trim().slice(0, 80) : "",
-          }))
+          .filter((cs) => cs && typeof cs.id === "string" && cueById.has(cs.id))
+          .map((cs) => {
+            const cueData = cueById.get(String(cs.id))!;
+            const wordCount = Math.max(1, cueData.text.split(/\s+/).filter(Boolean).length);
+            const rawIdx = Math.floor(Number(cs.emphasisWordIndex));
+            const emphasisWordIndex = Number.isFinite(rawIdx)
+              ? Math.max(0, Math.min(wordCount - 1, rawIdx))
+              : 0;
+            return {
+              id: String(cs.id),
+              fontId: ALLOWED_FONT_IDS.has(String(cs.fontId)) ? String(cs.fontId) : cleanGlobal.fontId,
+              textEffect: ALLOWED_EFFECTS.has(String(cs.textEffect)) ? String(cs.textEffect) : cleanGlobal.textEffect,
+              animation: ALLOWED_ANIMATIONS.has(String(cs.animation)) ? String(cs.animation) : cleanGlobal.animation,
+              karaokeMode: ALLOWED_KARAOKE.has(String(cs.karaokeMode)) ? String(cs.karaokeMode) : cleanGlobal.karaokeMode,
+              highlightColor: isValidHexColor(cs.highlightColor) ? cs.highlightColor : cleanGlobal.highlightColor,
+              positionX: clampX(cs.positionX),
+              positionY: clampY(cs.positionY),
+              emphasisWordIndex,
+              reason: typeof cs.reason === "string" ? cs.reason.trim().slice(0, 80) : "",
+            };
+          })
       : [];
 
     res.json({
@@ -978,7 +1003,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error("Failed to start server:", err);
-  process.exit(1);
-});
+export default app;
+
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error("Failed to start server:", err);
+    process.exit(1);
+  });
+}

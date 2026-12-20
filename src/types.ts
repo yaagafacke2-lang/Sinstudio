@@ -56,6 +56,7 @@ export interface CaptionCueStyleOverride {
   animationSpeed?: number;
   karaokeMode?: KaraokeMode;
   fontSize?: number;
+  editorialLayout?: boolean;
 }
 
 export interface CaptionCue {
@@ -66,6 +67,7 @@ export interface CaptionCue {
   words: CaptionWord[];
   positionX?: number; // optional per-cue override: 15..85 (% from left)
   positionY?: number; // optional per-cue override: 8..92 (% from top)
+  emphasisWordIndices?: number[]; // optional AI or user-picked hero/special word indices
   styleOverride?: CaptionCueStyleOverride;
   aiReason?: string; // brief note explaining AI placement/style choice
 }
@@ -76,12 +78,22 @@ export interface CaptionStyle {
   scriptMode: "unicode" | "fm";
   fontSize: number; // percentage scale factor, e.g. 42..96
   fontWeight: 600 | 700 | 800;
+  fontStyle?: "normal" | "italic";
   textColor: string;
   highlightColor: string;
   strokeColor: string;
   strokeWidth: number;
   bgColor: string;
   bgOpacity: number; // 0..1
+  bgGradient?: [string, string]; // optional two-stop background plate gradient
+  bgBorderColor?: string; // optional pill/glass border color
+  bgBorderWidth?: number; // px relative to 48px reference fontSize
+  bgRadius?: number; // corner radius multiplier (default 0.26; pill ~1.4)
+  ringColor?: string; // optional oval ring outline around the caption block
+  accentBarColor?: string; // optional crisp bottom accent/marker bar
+  editorialLayout?: boolean; // 3-row kinetic hero layout: outlined lead / HUGE hero keyword / outlined trail
+  cursorBar?: boolean; // optional glowing caret bar for typewriter/sweep styles
+  blurReveal?: boolean; // optional soft blur-to-sharp entrance animation
   positionX?: number; // 12..88 (% from left), default 50
   positionY: number; // 8..92 (% from top)
   letterSpacing?: number; // px relative to 48px reference fontSize (-4..20)
